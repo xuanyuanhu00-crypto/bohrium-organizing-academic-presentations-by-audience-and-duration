@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""Select an audience-specific, timed sequence of evidence-linked slide variants."""
+
+import argparse
+import json
+import math
+from pathlib import Path
+import re
+
+
+HAN = re.compile(r'[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U000323af]')
+SPOKEN_TOKEN = re.compile(r"[^\W_]+(?:[’'.,-][^\W_]+)*", re.UNICODE)
+STRENGTHS = {'direct', 'derived', 'interpretation', 'uncertain'}
+
+
+def integer(value, name, minimum):
+    if type(value) is not int or value < minimum:
+        raise ValueError(f'{name} must be an integer of at least {minimum}')
+    return value
+
+
+def nonempty(data, field):
+    value = data.get(field)
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f'provide nonempty {field}')
+    return value.strip()
+
+
+def evidence_refs(item, sources):
+    refs = item['evidence']
+    if not isinstance(refs, list) or not refs or any(key not in sources for key in refs):
+        raise ValueError(f'{item.get("id", "item")}: evidence must list verified source identifiers')
+    return refs
+
+
+def spoken_seconds(notes, word_rate, han_rate):
+    """Approximate delivery time for a complete script. Stage time is accounted separately."""
+    han_count = len(HAN.findall(notes))
+    other_count = len(SPOKEN_TOKEN.findall(HAN.sub(' ', notes)))
+    return max(1, math.ceil(60 * (other_count / word_rate + han_count / han_rate)))
+
+
+def evaluate_options(slots, sources, word_rate, han_rate):
+    choices = []
+    for slot in slots:
+        name = nonempty(slot, 'id')
+        nonempty(slot, 'role')
+        mandatory = slot.get('required_evidence', [])
+        if not isinstance(mandatory, list) or any(key not in sources for key in mandatory):
+            raise ValueError(f'{name}: required_evidence must list known evidence identifiers')
+        options = []
+        used = set()
+        for variant in slot['variants']:
+            candidate = nonempty(variant, 'id')
+            if candidate in used:
+                raise ValueError(f'{name}: duplicate variant ID {candidate}')
+            used.add(candidate)
+            nonempty(variant, 'claim')
+            nonempty(variant, 'rationale')
+            citations = list(evidence_refs(variant, sources))
+            for operation in [*variant.get('text', []), *variant.get('figures', [])]:
+                if 'evidence' in operation:
+                    citations.extend(evidence_refs(operation, sources))
+            priority = integer(variant['priority'], f'{name}/{candidate} priority', 0)
+            if priority > 10:
+                raise ValueError(f'{name}/{candidate}: priority must be between 0 and 10')
+            notes = nonempty(variant, 'notes')
+            overhead = integer(variant.get('reading_seconds', 0), f'{name}/{candidate} reading_seconds', 0)
+            spoken = spoken_seconds(notes, word_rate, han_rate)
+            minimum = integer(variant.get('minimum_seconds', 1), f'{name}/{candidate} minimum_seconds', 1)
+            omitted = sorted(set(mandatory) - set(citations))
+            options.append({'variant': variant, 'priority': priority, 'source_ids': list(dict.fromkeys(citations)), 'spoken_seconds': spoken,
+                            'reading_seconds': overhead, 'seconds': max(minimum, spoken + overhead),
+                            'missing_required_evidence': omitted})
+        if not any(not candidate['missing_required_evidence'] for candidate in options):
+            raise ValueError(f'{name}: no variant covers the required evidence')
+        choices.append(options)
+    return choices
+
+
+def allocate(choices, budget):
+    """For each reachable time retain the highest priority, with input order breaking exact ties."""
+    records = {0: (0, ())}
+    for variants in choices:
+        next_records = {}
+        for total, (priority, selected) in records.items():
+            for index, candidate in enumerate(variants):
+                finish = total + candidate['seconds']
+                if finish <= budget and not candidate['missing_required_evidence']:
+                    proposal = priority + candidate['priority'], selected + (index,)
+                    current = next_records.get(finish)
+                    if current is None or (-proposal[0], proposal[1]) < (-current[0], current[1]):
+                        next_records[finish] = proposal
+        records = next_records
+    if not records:
+        minimum = sum(min(c['seconds'] for c in options if not c['missing_required_evidence']) for options in choices)
+        raise ValueError(f'evidence-preserving options need {minimum}s; available {budget}s. Shorten the scripts or authorized reading time.')
+    total, (_, selected) = min(records.items(), key=lambda entry: (-entry[1][0], entry[0], entry[1][1]))
+    return total, selected
+
+
+def prepare(work_order):
+    audience = nonempty(work_order, 'audience')
+    objective = nonempty(work_order, 'objective')
+    duration = integer(work_order['duration_seconds'], 'duration_seconds', 1)
+    reserved = integer(work_order.get('reserve_seconds', 0), 'reserve_seconds', 0)
+    if reserved >= duration:
+        raise ValueError('reserve_seconds must leave time for the talk')
+    slots = work_order['slots']
+    if len(slots) != integer(work_order['slide_count'], 'slide_count', 1) or len({s['id'] for s in slots}) != len(slots):
+        raise ValueError('provide exactly one uniquely identified role per required slide')
+    sources = work_order['sources']
+    for source in sources.values():
+        for field in ('source', 'locator', 'statement'):
+            nonempty(source, field)
+        if source['strength'] not in STRENGTHS:
+            raise ValueError(f"unrecognized evidence strength {source['strength']}")
+    word_rate = integer(work_order.get('words_per_minute', 130), 'words_per_minute', 1)
+    han_rate = integer(work_order.get('han_chars_per_minute', 260), 'han_chars_per_minute', 1)
+    budget = duration - reserved
+    choices = evaluate_options(slots, sources, word_rate, han_rate)
+    total, selection = allocate(choices, budget)
+    slides, decisions = [], []
+    elapsed = 0
+    for slot, variants, selected in zip(slots, choices, selection):
+        chosen = variants[selected]
+        slide = {**chosen['variant'], 'id': slot['id'], 'seconds': chosen['seconds'], 'evidence': chosen['source_ids']}
+        slides.append(slide)
+        elapsed += chosen['seconds']
+        alternatives = [{key: candidate[key] for key in ('priority', 'seconds', 'missing_required_evidence')}
+                        | {'id': candidate['variant']['id'], 'reason': candidate['variant']['rationale']}
+                        for index, candidate in enumerate(variants) if index != selected]
+        decisions.append({'slide_id': slot['id'], 'role': slot['role'], 'variant': chosen['variant']['id'],
+                          'claim': slide['claim'], 'source_ids': slide['evidence'], 'reason': slide['rationale'],
+                          'start_seconds': elapsed - chosen['seconds'], 'end_seconds': elapsed,
+                          'estimated_spoken_seconds': chosen['spoken_seconds'], 'reading_seconds': chosen['reading_seconds'],
+                          'considered_alternatives': alternatives})
+    questions = []
+    slide_ids = {slide['id'] for slide in slides}
+    for question in work_order.get('questions', []):
+        for field in ('question', 'answer', 'boundary'):
+            nonempty(question, field)
+        citations = evidence_refs(question, sources)
+        suggested = question.get('slide_ids', [])
+        if not isinstance(suggested, list) or any(key not in slide_ids for key in suggested):
+            raise ValueError('question slide_ids must refer to the planned slides')
+        useful = [slide['id'] for slide in slides if set(slide['evidence']) & set(citations)]
+        questions.append({**question, 'slides_with_support': useful})
+    deck = {'template': nonempty(work_order, 'template'), 'audience': audience, 'duration_seconds': budget,
+            'slide_count': len(slides), 'sources': sources, 'slides': slides}
+    review = {'audience': audience, 'objective': objective, 'time_limit_seconds': duration, 'reserved_seconds': reserved,
+              'estimated_talk_seconds': total, 'unused_talk_seconds': budget - total,
+              'timing_method': {'words_per_minute': word_rate, 'han_chars_per_minute': han_rate,
+                                'verification': 'script estimate; measure rehearsal separately'},
+              'decisions': decisions, 'questions': questions, 'sources': sources}
+    return deck, review
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('work_order', type=Path)
+    parser.add_argument('--plan', type=Path, required=True)
+    parser.add_argument('--decisions', type=Path, required=True)
+    args = parser.parse_args()
+    if len({args.work_order.resolve(), args.plan.resolve(), args.decisions.resolve()}) != 3:
+        parser.error('use separate work order, plan and decisions files')
+    try:
+        work_order = json.loads(args.work_order.read_text(encoding='utf-8-sig'))
+        plan, decisions = prepare(work_order)
+        # Resolve the assets against the work order before moving a plan into a different directory.
+        origin = args.work_order.resolve().parent
+        plan['template'] = str(origin / plan['template'])
+        for ref in plan['sources'].values():
+            ref['source'] = str(origin / ref['source'])
+        for slide in plan['slides']:
+            for figure in slide.get('figures', []):
+                figure['source'] = str(origin / figure['source'])
+        for path, artifact in ((args.plan, plan), (args.decisions, decisions)):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(artifact, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        parser.exit(2, f'agenda: {error}\n')
+    print(json.dumps({'slides': plan['slide_count'], 'estimated_talk_seconds': decisions['estimated_talk_seconds'],
+                      'reserved_seconds': decisions['reserved_seconds']}))
+
+
+if __name__ == '__main__':
+    main()
