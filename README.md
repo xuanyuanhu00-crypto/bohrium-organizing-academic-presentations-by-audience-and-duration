@@ -1,11 +1,7 @@
 # A Skill for Organizing Evidence-Based Academic Presentations
 
-This Agentic Science Playground Skill plans a source-linked academic presentation under a fixed audience, speaking time and slide count, and generates an editable presentation from a real template.
+Choose timed speaker scripts with verified evidence in native notes.
 
-- [Skill instructions](SKILL.md) describe the workflow from the work order to the editable deck and audit.
-- [Presentation workbench](references/presentation.md) documents the plan format, editable package operations and render checks.
-- `scripts/deck.py` inspects master and layout structures, fills selected slots and records slide-level evidence.
-- [Timed agenda and Q&A](references/agenda.md) covers audience variants, evidence requirements, timing and answer provenance.
-- [Submission summary](SUBMISSION.md) explains the task, method and local validation.
-
-This is the public entry for challenge `challenge-20870c35`.
+- [Use the Skill](SKILL.md)
+- [Workbench](references/workbench.md)
+- [Previous scored version](https://github.com/xuanyuanhu00-crypto/bohrium-organizing-academic-presentations-by-audience-and-duration/tree/abb12cffad1b96799821c06e1a2f1eecfb6495ba)

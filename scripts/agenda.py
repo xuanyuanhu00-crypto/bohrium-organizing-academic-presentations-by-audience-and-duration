@@ -6,10 +6,12 @@ import json
 import math
 from pathlib import Path
 import re
+import unicodedata
 
 
 HAN = re.compile(r'[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U000323af]')
 SPOKEN_TOKEN = re.compile(r"[^\W_]+(?:[’'.,-][^\W_]+)*", re.UNICODE)
+SENTENCE_BREAK = re.compile(r'(?<=[.!?])\s+|(?<=[。！？])|\n+')
 STRENGTHS = {'direct', 'derived', 'interpretation', 'uncertain'}
 
 
@@ -33,6 +35,13 @@ def evidence_refs(item, sources):
     return refs
 
 
+def optional_evidence_refs(item, field, sources, label):
+    refs = item.get(field, [])
+    if not isinstance(refs, list) or any(not isinstance(key, str) or key not in sources for key in refs):
+        raise ValueError(f'{label}: {field} must list known evidence identifiers')
+    return refs
+
+
 def spoken_seconds(notes, word_rate, han_rate):
     """Approximate delivery time for a complete script. Stage time is accounted separately."""
     han_count = len(HAN.findall(notes))
@@ -40,14 +49,31 @@ def spoken_seconds(notes, word_rate, han_rate):
     return max(1, math.ceil(60 * (other_count / word_rate + han_count / han_rate)))
 
 
+def sentences(text):
+    return {normalized for sentence in SENTENCE_BREAK.split(text)
+            if (normalized := unicodedata.normalize('NFKC', ' '.join(sentence.split()))
+                .casefold().rstrip('.!?。！？').rstrip())}
+
+
+def missing_spoken_text(notes, witnesses):
+    observed = sentences(notes)
+    return sorted(key for key, expected in witnesses.items() if not sentences(expected) <= observed)
+
+
 def evaluate_options(slots, sources, word_rate, han_rate):
     choices = []
     for slot in slots:
         name = nonempty(slot, 'id')
         nonempty(slot, 'role')
-        mandatory = slot.get('required_evidence', [])
-        if not isinstance(mandatory, list) or any(key not in sources for key in mandatory):
-            raise ValueError(f'{name}: required_evidence must list known evidence identifiers')
+        mandatory = optional_evidence_refs(slot, 'required_evidence', sources, name)
+        mandatory_spoken = optional_evidence_refs(slot, 'required_spoken_evidence', sources, name)
+        witnesses = slot.get('spoken_witnesses')
+        if witnesses is not None:
+            if not isinstance(witnesses, dict) or set(witnesses) != set(mandatory_spoken):
+                raise ValueError(f'{name}: spoken_witnesses must cover exactly the required spoken evidence IDs')
+            if any(not isinstance(value, str) or len(sentences(value)) != 1 for value in witnesses.values()):
+                raise ValueError(f'{name}: give one complete approved spoken sentence per witness')
+        witnesses = witnesses or {}
         options = []
         used = set()
         for variant in slot['variants']:
@@ -58,6 +84,8 @@ def evaluate_options(slots, sources, word_rate, han_rate):
             nonempty(variant, 'claim')
             nonempty(variant, 'rationale')
             citations = list(evidence_refs(variant, sources))
+            spoken_refs = optional_evidence_refs(variant, 'spoken_evidence', sources, f'{name}/{candidate}')
+            citations.extend(spoken_refs)
             for operation in [*variant.get('text', []), *variant.get('figures', [])]:
                 if 'evidence' in operation:
                     citations.extend(evidence_refs(operation, sources))
@@ -69,10 +97,18 @@ def evaluate_options(slots, sources, word_rate, han_rate):
             spoken = spoken_seconds(notes, word_rate, han_rate)
             minimum = integer(variant.get('minimum_seconds', 1), f'{name}/{candidate} minimum_seconds', 1)
             omitted = sorted(set(mandatory) - set(citations))
+            unspoken = sorted(set(mandatory_spoken) - set(spoken_refs))
+            missing_text = missing_spoken_text(notes, witnesses)
             options.append({'variant': variant, 'priority': priority, 'source_ids': list(dict.fromkeys(citations)), 'spoken_seconds': spoken,
                             'reading_seconds': overhead, 'seconds': max(minimum, spoken + overhead),
-                            'missing_required_evidence': omitted})
-        if not any(not candidate['missing_required_evidence'] for candidate in options):
+                            'missing_required_evidence': omitted, 'missing_required_spoken_evidence': unspoken,
+                            'missing_spoken_text': missing_text,
+                            'eligible': not omitted and not unspoken and not missing_text})
+        if not any(candidate['eligible'] for candidate in options):
+            if witnesses:
+                raise ValueError(f'{name}: no variant covers the required evidence and approved spoken sentences')
+            if mandatory_spoken:
+                raise ValueError(f'{name}: no variant covers both the required evidence and the spoken evidence requirements')
             raise ValueError(f'{name}: no variant covers the required evidence')
         choices.append(options)
     return choices
@@ -86,14 +122,14 @@ def allocate(choices, budget):
         for total, (priority, selected) in records.items():
             for index, candidate in enumerate(variants):
                 finish = total + candidate['seconds']
-                if finish <= budget and not candidate['missing_required_evidence']:
+                if finish <= budget and candidate['eligible']:
                     proposal = priority + candidate['priority'], selected + (index,)
                     current = next_records.get(finish)
                     if current is None or (-proposal[0], proposal[1]) < (-current[0], current[1]):
                         next_records[finish] = proposal
         records = next_records
     if not records:
-        minimum = sum(min(c['seconds'] for c in options if not c['missing_required_evidence']) for options in choices)
+        minimum = sum(min(c['seconds'] for c in options if c['eligible']) for options in choices)
         raise ValueError(f'evidence-preserving options need {minimum}s; available {budget}s. Shorten the scripts or authorized reading time.')
     total, (_, selected) = min(records.items(), key=lambda entry: (-entry[1][0], entry[0], entry[1][1]))
     return total, selected
@@ -125,13 +161,20 @@ def prepare(work_order):
     for slot, variants, selected in zip(slots, choices, selection):
         chosen = variants[selected]
         slide = {**chosen['variant'], 'id': slot['id'], 'seconds': chosen['seconds'], 'evidence': chosen['source_ids']}
+        slide.pop('spoken_witnesses', None)
+        if slot.get('spoken_witnesses'):
+            slide['spoken_witnesses'] = slot['spoken_witnesses']
         slides.append(slide)
         elapsed += chosen['seconds']
-        alternatives = [{key: candidate[key] for key in ('priority', 'seconds', 'missing_required_evidence')}
+        alternatives = [{key: candidate[key] for key in ('priority', 'seconds', 'missing_required_evidence',
+                                                         'missing_required_spoken_evidence', 'missing_spoken_text')}
                         | {'id': candidate['variant']['id'], 'reason': candidate['variant']['rationale']}
                         for index, candidate in enumerate(variants) if index != selected]
         decisions.append({'slide_id': slot['id'], 'role': slot['role'], 'variant': chosen['variant']['id'],
                           'claim': slide['claim'], 'source_ids': slide['evidence'], 'reason': slide['rationale'],
+                          'declared_spoken_source_ids': slide.get('spoken_evidence', []),
+                          'required_spoken_source_ids': slot.get('required_spoken_evidence', []),
+                          'verified_spoken_sentences': slot.get('spoken_witnesses', {}),
                           'start_seconds': elapsed - chosen['seconds'], 'end_seconds': elapsed,
                           'estimated_spoken_seconds': chosen['spoken_seconds'], 'reading_seconds': chosen['reading_seconds'],
                           'considered_alternatives': alternatives})

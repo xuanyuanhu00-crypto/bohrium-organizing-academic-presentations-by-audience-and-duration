@@ -15,6 +15,8 @@ from zipfile import BadZipFile, ZipFile, ZIP_DEFLATED
 
 from lxml import etree as E
 
+from agenda import missing_spoken_text
+
 
 NS = {'p': 'http://schemas.openxmlformats.org/presentationml/2006/main',
       'a': 'http://schemas.openxmlformats.org/drawingml/2006/main',
@@ -485,6 +487,18 @@ def build(spec_path, output, report):
         reopened = Package(draft)
         if len(reopened.slides) != len(slide_data) or any(reopened.related(slide[2], 'notesSlide') is None for slide in reopened.slides):
             raise ValueError('output package failed slide count or speaker notes verification')
+        for plan, record, (_, _, part) in zip(plans, slide_data, reopened.slides):
+            witnesses = plan.get('spoken_witnesses')
+            if not witnesses:
+                continue
+            note_part = reopened.related(part, 'notesSlide')
+            paragraphs = note_shape(reopened.read(note_part)).findall('p:txBody/a:p', NS)
+            planned = plan['notes'].splitlines()
+            spoken = [''.join(p.xpath('.//a:t/text()', namespaces=NS)) for p in paragraphs[:len(planned)]]
+            missing = missing_spoken_text('\n'.join(spoken), witnesses)
+            if spoken != planned or missing:
+                raise ValueError(f'{plan["id"]}: editable speaker notes fail the approved speech check; missing {missing}')
+            record['verified_spoken_sentences'] = witnesses
         draft.replace(output)
     summary = {'version': '1.0.0', 'template': str(base), 'template_sha256': sha(base.read_bytes()),
                'source_evidence': index, 'audience': spec['audience'], 'planned_seconds': seconds, 'slides': slide_data,
