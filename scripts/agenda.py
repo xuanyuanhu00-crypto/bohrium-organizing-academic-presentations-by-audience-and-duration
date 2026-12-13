@@ -60,7 +60,15 @@ def missing_spoken_text(notes, witnesses):
     return sorted(key for key, expected in witnesses.items() if not sentences(expected) <= observed)
 
 
-def evaluate_options(slots, sources, word_rate, han_rate):
+def timing_script(notes, pronunciations):
+    if not pronunciations:
+        return notes
+    keys = sorted(pronunciations, key=len, reverse=True)
+    terms = re.compile(r'(?<!\w)(?:' + '|'.join(map(re.escape, keys)) + r')(?!\w)')
+    return terms.sub(lambda match: pronunciations[match.group()], notes)
+
+
+def evaluate_options(slots, sources, word_rate, han_rate, pronunciations=None):
     choices = []
     for slot in slots:
         name = nonempty(slot, 'id')
@@ -93,14 +101,16 @@ def evaluate_options(slots, sources, word_rate, han_rate):
             if priority > 10:
                 raise ValueError(f'{name}/{candidate}: priority must be between 0 and 10')
             notes = nonempty(variant, 'notes')
-            overhead = integer(variant.get('reading_seconds', 0), f'{name}/{candidate} reading_seconds', 0)
-            spoken = spoken_seconds(notes, word_rate, han_rate)
+            reading = integer(variant.get('reading_seconds', 0), f'{name}/{candidate} reading_seconds', 0)
+            transition = integer(variant.get('transition_seconds', 0), f'{name}/{candidate} transition_seconds', 0)
+            spoken = spoken_seconds(timing_script(notes, pronunciations), word_rate, han_rate)
             minimum = integer(variant.get('minimum_seconds', 1), f'{name}/{candidate} minimum_seconds', 1)
             omitted = sorted(set(mandatory) - set(citations))
             unspoken = sorted(set(mandatory_spoken) - set(spoken_refs))
             missing_text = missing_spoken_text(notes, witnesses)
             options.append({'variant': variant, 'priority': priority, 'source_ids': list(dict.fromkeys(citations)), 'spoken_seconds': spoken,
-                            'reading_seconds': overhead, 'seconds': max(minimum, spoken + overhead),
+                            'reading_seconds': reading, 'transition_seconds': transition,
+                            'seconds': max(minimum, spoken + reading + transition),
                             'missing_required_evidence': omitted, 'missing_required_spoken_evidence': unspoken,
                             'missing_spoken_text': missing_text,
                             'eligible': not omitted and not unspoken and not missing_text})
@@ -154,7 +164,13 @@ def prepare(work_order):
     word_rate = integer(work_order.get('words_per_minute', 130), 'words_per_minute', 1)
     han_rate = integer(work_order.get('han_chars_per_minute', 260), 'han_chars_per_minute', 1)
     budget = duration - reserved
-    choices = evaluate_options(slots, sources, word_rate, han_rate)
+    pronunciations = work_order.get('spoken_pronunciations', {})
+    if (not isinstance(pronunciations, dict)
+            or any(not isinstance(term, str) or not term.strip()
+                   or not isinstance(phrase, str) or not phrase.strip()
+                   for term, phrase in pronunciations.items())):
+        raise ValueError('spoken_pronunciations must map visible terms to their nonempty spoken forms')
+    choices = evaluate_options(slots, sources, word_rate, han_rate, pronunciations)
     total, selection = allocate(choices, budget)
     slides, decisions = [], []
     elapsed = 0
@@ -177,6 +193,7 @@ def prepare(work_order):
                           'verified_spoken_sentences': slot.get('spoken_witnesses', {}),
                           'start_seconds': elapsed - chosen['seconds'], 'end_seconds': elapsed,
                           'estimated_spoken_seconds': chosen['spoken_seconds'], 'reading_seconds': chosen['reading_seconds'],
+                          'transition_seconds': chosen['transition_seconds'],
                           'considered_alternatives': alternatives})
     questions = []
     slide_ids = {slide['id'] for slide in slides}
@@ -194,6 +211,7 @@ def prepare(work_order):
     review = {'audience': audience, 'objective': objective, 'time_limit_seconds': duration, 'reserved_seconds': reserved,
               'estimated_talk_seconds': total, 'unused_talk_seconds': budget - total,
               'timing_method': {'words_per_minute': word_rate, 'han_chars_per_minute': han_rate,
+                                'spoken_pronunciations': pronunciations,
                                 'verification': 'script estimate; measure rehearsal separately'},
               'decisions': decisions, 'questions': questions, 'sources': sources}
     return deck, review

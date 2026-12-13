@@ -18,3 +18,17 @@ Read the exact work order, `/input/case.json`, `task.md`, the actual research so
 
 - Start from the supplied template or the exact starting deck for an edit. Inspect layouts, editable slots, existing figures and style. The [PowerPoint workbench](references/presentation.md) describes `deck.py` for populating actual native slots, preserving template parts, inserting real PNG evidence and writing speaker notes. Use a native editor where existing chart, table or other editable structures require precise changes. Cite charts visibly where requested. Keep follow-up discussion separate from factual changes.
 - Open the final PPTX and verify its layout, page count, editable objects and each page's actual speaker notes. The native builder reopens and checks the chosen script and approved sentences in the actual editable notes before publishing. Export a real PDF and rendered PNG previews using the available office renderer. Check centered placement, font compatibility, legibility, figure crop and exact values against the actual source. Keep the timeline, page-to-evidence map, questions and actual export checks. Save a usable partial early if a source, renderer or template requirement fails and record the exact unmet condition in the result.
+
+In the agenda work order, set `spoken_pronunciations` for unfamiliar scientific labels that take substantially longer to say than their written form. For example, `{"2.10 mV":"two point one zero millivolts"}`. Set a variant's `transition_seconds` for deliberate pauses or slide transitions in addition to silent reading time. The planner includes both when choosing a script and preserves native note text. Use the actual language and speaking pace, and report rehearsal times only when measured.
+
+## Render and finish
+
+For a deck at `/app/output/presentation.pptx`, run the bundled renderer:
+
+```bash
+python scripts/delivery.py render /app/output/presentation.pptx /app/output
+```
+
+The command uses LibreOffice, pypdf and pdftoppm. Pass `--count` for the exact requested count. If a version of the deck has been exported by the provided native renderer, pass that same version's PDF via `--native-pdf` and its actual version via `--renderer-version`. The export record identifies supplied versus regenerated files. An optional `--witnesses` JSON such as `{"2":["2.10 mV"]}` verifies exact critical visible text on those PDF pages. Inspect every real preview for figure legibility, logical reading order, clipping and alignment.
+
+Write the original root fields and types from the actual case into `result.json`. Check field presence and deliverable files with `python scripts/delivery.py check-result /input/case.json /app/output/result.json --artifact presentation.pptx --artifact presentation.pdf`. Add the requested artifact paths as needed. When a required export cannot be completed, keep the editable draft and record the actual partial status and reason.
