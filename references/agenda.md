@@ -10,6 +10,10 @@ Use the planner for decisions that differ by audience or available speaking time
 
 The planner maximizes the sum of audience priorities under the time budget, picking one eligible variant per slide. It uses the shorter plan to break a priority tie to leave speaking margin. It reports the chosen estimate, figure time and remaining margin, plus every considered alternative and its evidence eligibility. If even the shortest eligible combination exceeds the available time, shorten full scripts or revisit the brief. Evidence or given slide counts should only be removed with the authorization in the actual work order. The planner checks the supplied evidence references and cannot independently evaluate their scientific truth.
 
+## Rehearsal timing
+
+For a speech-only timing log, add `rehearsal` to that variant with `spoken_seconds` (positive whole seconds), `locator` (file and take) and `notes_sha256`. Compute `hashlib.sha256(notes.strip().encode('utf-8')).hexdigest()` on the exact rehearsed script. When notes change, remove the stale timing or supply a new take. The planner uses that speech time plus silent reading, subject to the slide minimum. For a measurement already including pauses, use the full-slide minimum instead. Keep the Q&A reserve separate.
+
 ## Minimal synthetic interface example
 
 In this example, `template.pptx` is an editable one-slide starting deck with title placeholder 0 and `readings.txt` line 2 contains an observed 2.10 mV vs 2.70 mV at 12 h. The presentation goal is to support a review board's decision on whether to repeat an instrument comparison. An example work order is:
@@ -32,3 +36,11 @@ python3 /skills/weekly-skill/scripts/deck.py build deck-plan.json --pptx present
 ```
 
 The example yields an editable title and source-linked speaker notes, a timeline of at most 25 seconds, and one question linked to both the endpoint slide and `readings.txt` line 2. Keep the agenda review with the final rendered PDF and the source map. Place actual backup details in a separate Q&A record when the slide count is fixed.
+
+## Final file verification
+
+Read `support_by_source` for multi-source answers. `source_only` means the cited evidence remains in the source material. It does not appear on a selected slide. Review `unsubstantiated_slide_ids` and cite the corrected slide or original locator. Check that the actual wording answers the question within the stated boundary. Use the build ledger from `deck.py` for export review.
+
+Run `python scripts/slide_proof.py presentation.pptx presentation.pdf build.json --base /app/work --out /app/work/export-review.json`. Use the actual file paths. Set `--base` to the original plan directory for relative evidence paths. For an existing PDF, use the exact export of this revision. Add `--render` only for a new PDF path with LibreOffice available. Requires Python 3.9+, lxml and either pypdf or Poppler pdftotext. Only the pypdf route measures page dimensions.
+
+Example output for a checked two-page synthetic deck is `{"status":"checked","pages":2,"issues":0}`. Review the per-page source hashes, native notes, picture bindings and extracted text. Exit 2 indicates a review item or missing input. Text extraction can reorder columns or miss glyphs. Compare actual previews with the native pages and record any unresolved issues. If needed use `pdftoppm -png -r 120 presentation.pdf /app/work/slide`. Keep evidence in the ledger. Map the checked artifacts and uncertainties to the case's exact result fields.

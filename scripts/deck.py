@@ -301,7 +301,14 @@ def note_master(package):
     theme = next((name for name in sorted(package.parts) if re.fullmatch(r'ppt/theme/theme\d+\.xml', name)), None)
     if theme is None:
         raise ValueError('template needs a PowerPoint theme for a new notes master')
-    package.relate(master, theme, 'theme')
+    # Keep notes on a distinct theme part so the slide theme stays attached to its own master.
+    if part_rels(theme) in package.parts:
+        raise ValueError('a theme with linked assets needs a native notes master in a working template copy')
+    notes_theme = package.part_number('ppt/theme/theme')
+    package.parts[notes_theme] = package.parts[theme]
+    sub(package.types, 'ct:Override', PartName='/' + notes_theme,
+        ContentType='application/vnd.openxmlformats-officedocument.theme+xml')
+    package.relate(master, notes_theme, 'theme')
     rid = package.relate(PRESENTATION, master, 'notesMaster')
     listing = package.prs.find('p:notesMasterIdLst', NS)
     if listing is None:
