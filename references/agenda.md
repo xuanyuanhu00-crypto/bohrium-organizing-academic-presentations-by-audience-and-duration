@@ -10,6 +10,10 @@ Use the planner for decisions that differ by audience or available speaking time
 
 The planner maximizes the sum of audience priorities under the time budget, picking one eligible variant per slide. It uses the shorter plan to break a priority tie to leave speaking margin. It reports the chosen estimate, figure time and remaining margin, plus every considered alternative and its evidence eligibility. If even the shortest eligible combination exceeds the available time, shorten full scripts or revisit the brief. Evidence or given slide counts should only be removed with the authorization in the actual work order. The planner checks the supplied evidence references and cannot independently evaluate their scientific truth.
 
+## Rehearsal timing
+
+For a speech-only timing log, add `rehearsal` to that variant with `spoken_seconds` (positive whole seconds), `locator` (file and take) and `notes_sha256`. Compute `hashlib.sha256(notes.strip().encode('utf-8')).hexdigest()` on the exact rehearsed script. When notes change, remove the stale timing or supply a new take. The planner uses that speech time plus silent reading, subject to the slide minimum. For a measurement already including pauses, use the full-slide minimum instead. Keep the Q&A reserve separate.
+
 ## Minimal synthetic interface example
 
 In this example, `template.pptx` is an editable one-slide starting deck with title placeholder 0 and `readings.txt` line 2 contains an observed 2.10 mV vs 2.70 mV at 12 h. The presentation goal is to support a review board's decision on whether to repeat an instrument comparison. An example work order is:

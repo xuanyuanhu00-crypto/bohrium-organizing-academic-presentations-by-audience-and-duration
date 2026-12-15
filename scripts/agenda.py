@@ -2,6 +2,7 @@
 """Select an audience-specific, timed sequence of evidence-linked slide variants."""
 
 import argparse
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -95,12 +96,21 @@ def evaluate_options(slots, sources, word_rate, han_rate):
             notes = nonempty(variant, 'notes')
             overhead = integer(variant.get('reading_seconds', 0), f'{name}/{candidate} reading_seconds', 0)
             spoken = spoken_seconds(notes, word_rate, han_rate)
+            measured = variant.get('rehearsal')
+            delivery = spoken
+            if measured is not None:
+                if not isinstance(measured, dict):
+                    raise ValueError(f'{name}/{candidate}: provide a rehearsal record')
+                nonempty(measured, 'locator')
+                if measured.get('notes_sha256') != hashlib.sha256(notes.encode('utf-8')).hexdigest():
+                    raise ValueError(f'{name}/{candidate}: rehearsal belongs to a different script')
+                delivery = integer(measured['spoken_seconds'], f'{name}/{candidate} rehearsed speech', 1)
             minimum = integer(variant.get('minimum_seconds', 1), f'{name}/{candidate} minimum_seconds', 1)
             omitted = sorted(set(mandatory) - set(citations))
             unspoken = sorted(set(mandatory_spoken) - set(spoken_refs))
             missing_text = missing_spoken_text(notes, witnesses)
             options.append({'variant': variant, 'priority': priority, 'source_ids': list(dict.fromkeys(citations)), 'spoken_seconds': spoken,
-                            'reading_seconds': overhead, 'seconds': max(minimum, spoken + overhead),
+                            'reading_seconds': overhead, 'seconds': max(minimum, delivery + overhead),
                             'missing_required_evidence': omitted, 'missing_required_spoken_evidence': unspoken,
                             'missing_spoken_text': missing_text,
                             'eligible': not omitted and not unspoken and not missing_text})
@@ -178,6 +188,11 @@ def prepare(work_order):
                           'start_seconds': elapsed - chosen['seconds'], 'end_seconds': elapsed,
                           'estimated_spoken_seconds': chosen['spoken_seconds'], 'reading_seconds': chosen['reading_seconds'],
                           'considered_alternatives': alternatives})
+        if chosen['variant'].get('rehearsal') is not None:
+            decisions[-1]['rehearsal'] = chosen['variant']['rehearsal']
+        for record, option in zip(alternatives, (v for i, v in enumerate(variants) if i != selected)):
+            if option['variant'].get('rehearsal') is not None:
+                record['rehearsal'] = option['variant']['rehearsal']
     questions = []
     slide_ids = {slide['id'] for slide in slides}
     for question in work_order.get('questions', []):
@@ -196,6 +211,10 @@ def prepare(work_order):
               'timing_method': {'words_per_minute': word_rate, 'han_chars_per_minute': han_rate,
                                 'verification': 'script estimate; measure rehearsal separately'},
               'decisions': decisions, 'questions': questions, 'sources': sources}
+    if any(v.get('rehearsal') is not None for s in slots for v in s['variants']):
+        review['timing_method']['verification'] = (
+            'Recorded speech for each matching rehearsal and rate estimates elsewhere. '
+            'Silent reading is added separately subject to the slide minimum.')
     return deck, review
 
 
